@@ -374,15 +374,33 @@ export async function generateHolisticCoachSummary(
     ),
   };
 
-  const scopeGuidance =
-    scope === 'daily'
+  const isRestDay = scope === 'daily' && periodWorkouts.length === 0;
+
+  const restDayHeading =
+    settings.language === 'en'
+      ? "### Today's Recovery & Daily Activity"
+      : settings.language === 'zh-CN'
+        ? '### 今日恢复与日常活动评估'
+        : '### 今日恢復與日常活動評估';
+
+  const restDayRules = [
+    '【休息日 / 動態恢復日專屬點評規則（必須嚴格遵守）】',
+    `1. 今日沒有任何重訓紀錄，屬於「休息日」或「純有氧／日常步行恢復日」。`,
+    `2. 第 1 段小標題必須使用「${restDayHeading}」，聚焦分析今日步行／有氧消耗、身體恢復品質、蛋白質修復攝取與熱量赤字表現。`,
+    '3. 【嚴禁】在休息日重複背誦「初次建立基準」、「先穩定適應 1–2 週」、「同重量達標」、「下次加碼」等重訓漸進套話。',
+    '4. 【嚴禁輸出內部欄位名稱】嚴禁在評語文字中直接輸出任何 JSON 鍵名或程式變數（例如 totalIntakeKcal、sedentaryTdeeKcalPerDay、netBalanceForLoggedMealDaysKcal 等），請一律轉化為自然口語。',
+  ].join('\n');
+
+  const scopeGuidance = isRestDay
+    ? `請針對今日休息日／日常恢復日的活動消耗、飲食蛋白質修復與熱量收支，撰寫 200–350 字簡潔務實的總結，分為 3 個清楚小標題：1) ${restDayHeading.replace(/^###\s+/, '')}、2) 飲食攝取與熱量收支評估、3) 明日訓練前準備與恢復建議。`
+    : scope === 'daily'
       ? '請針對「今日」的整體重訓、有氧/步行、飲食熱量/蛋白質與當日熱量收支，撰寫 250–420 字的全局總結。包含 3 個清楚小標題：1) 今日訓練與動作表現、2) 有氧與飲食熱量收支評估、3) 下次訓練與明日調整建議。'
       : '請針對「本週」累積的重訓頻率與各肌群負荷、有氧/步行消耗、飲食蛋白質攝取與本週熱量赤字，撰寫 300–450 字的全局回顧。包含 3 個清楚小標題：1) 本週重訓負荷與漸進觀察、2) 本週有氧消耗與飲食赤字復盤、3) 下週訓練與營養執行重點。';
 
   const systemPrompt = [
     '你是一位資深私人重訓教練兼運動營養師，語氣務實、鼓勵且數據驅動。',
     getAiLanguageDirective(settings.language),
-    ADAPTIVE_COACHING_RULES,
+    isRestDay ? restDayRules : ADAPTIVE_COACHING_RULES,
     scopeGuidance,
     '排版要求：使用乾淨的「### 小標題」與簡短要點或段落，重點數字可用 **粗體** 標示，不要輸出冗長開場白。',
   ].join('\n\n');
@@ -622,6 +640,7 @@ export async function estimateMealNutritionWithAi(
     imageBase64: input.imageBase64,
     imageMimeType: input.imageMimeType,
     expectJson: true,
+    jsonMode: true,
     temperature: 0.2,
   });
 
@@ -692,6 +711,7 @@ export async function translateExerciseWithAi(
     imageBase64: input.imageBase64,
     imageMimeType: input.imageMimeType,
     expectJson: true,
+    jsonMode: true,
     temperature: 0.2,
   });
 

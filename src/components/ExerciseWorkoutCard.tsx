@@ -30,6 +30,7 @@ import { unlockAudioContext } from '../utils/audio';
 interface SetRowProps {
   setItem: WorkoutSet;
   ghost: GhostSetInfo | null;
+  previousSetWeightKg: number | null;
   weightStep: number;
   isUnilateral: boolean;
   canDelete: boolean;
@@ -39,6 +40,7 @@ interface SetRowProps {
 function SetRow({
   setItem,
   ghost,
+  previousSetWeightKg,
   weightStep,
   isUnilateral,
   canDelete,
@@ -86,10 +88,12 @@ function SetRow({
   };
 
   const handleStepWeight = (direction: -1 | 1) => {
-    const base =
-      setItem.weightKg !== null
-        ? setItem.weightKg
-        : ghost?.weightKg !== undefined
+    const hasCurrentWeight = setItem.weightKg !== null && setItem.weightKg > 0;
+    const base = hasCurrentWeight
+      ? (setItem.weightKg as number)
+      : previousSetWeightKg !== null && previousSetWeightKg > 0
+        ? previousSetWeightKg
+        : ghost?.weightKg !== undefined && ghost.weightKg > 0
           ? ghost.weightKg
           : 0;
     const next = roundWeight(base + direction * weightStep);
@@ -463,11 +467,21 @@ export function ExerciseWorkoutCard({
               ? ghostHistory.sets[ghostHistory.sets.length - 1]
               : null);
 
+          let previousSetWeightKg: number | null = null;
+          for (let j = index - 1; j >= 0; j--) {
+            const w = sets[j].weightKg;
+            if (w !== null && w > 0) {
+              previousSetWeightKg = w;
+              break;
+            }
+          }
+
           return (
             <SetRow
               key={setItem.id}
               setItem={setItem}
               ghost={ghost}
+              previousSetWeightKg={previousSetWeightKg}
               weightStep={weightStep}
               isUnilateral={isUnilateral}
               canDelete={sets.length > 1}

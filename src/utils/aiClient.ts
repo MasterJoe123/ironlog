@@ -1,12 +1,19 @@
 import { DEFAULT_GEMINI_MODEL, type AppSettings } from '../types/models';
 
+const DEFAULT_COMPLETION_TIMEOUT_MS = 55_000;
+const FALLBACK_LITE_MODEL = 'gemini-3.5-flash-lite';
+const FALLBACK_FLASH_MODEL = 'gemini-3.5-flash';
+
 export interface AiCompletionRequest {
   systemPrompt: string;
   userPrompt: string;
   imageBase64?: string;
   imageMimeType?: string;
   expectJson?: boolean;
+  jsonMode?: boolean;
   temperature?: number;
+  timeoutMs?: number;
+  disableFallback?: boolean;
 }
 
 export interface CompressedImageResult {
@@ -20,6 +27,36 @@ export interface AvailableModelOption {
   id: string;
   displayName: string;
   description?: string;
+}
+
+export interface AiFallbackEvent {
+  fromModel: string;
+  toModel: string;
+  reason: string;
+}
+
+type FallbackListener = (event: AiFallbackEvent) => void;
+const fallbackListeners = new Set<FallbackListener>();
+
+/**
+ * Subscribe to auto-fallback notifications so the UI can show a brief notice
+ * whenever Gemini automatically switches from a busy primary model to the fallback model.
+ */
+export function subscribeAiFallback(listener: FallbackListener): () => void {
+  fallbackListeners.add(listener);
+  return () => {
+    fallbackListeners.delete(listener);
+  };
+}
+
+function emitAiFallback(event: AiFallbackEvent): void {
+  for (const listener of fallbackListeners) {
+    try {
+      listener(event);
+    } catch {
+      // Ignore listener errors
+    }
+  }
 }
 
 /**
@@ -119,9 +156,182 @@ function isAbortError(err: unknown): boolean {
   );
 }
 
+class RetryableGeminiError extends Error {
+  status?: number;
+  isTimeout: boolean;
+
+  constructor(message: string, opts: { status?: number; isTimeout?: boolean }) {
+    super(message);
+    this.name = 'RetryableGeminiError';
+    this.status = opts.status;
+    this.isTimeout = Boolean(opts.isTimeout);
+  }
+}
+
+function pickGeminiFallbackModel(primaryModel: string): string {
+  const normalized = primaryModel.trim().toLowerCase();
+  if (normalized === FALLBACK_LITE_MODEL || normalized.includes('flash-lite')) {
+    return FALLBACK_FLASH_MODEL;
+  }
+  return FALLBACK_LITE_MODEL;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  externalSignal?: AbortSignal,
+): Promise<{ response: Response; timedOut: false }> {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const timeoutId = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    const response = await fetch(url, { ...init, signal: controller.signal });
+    return { response, timedOut: false };
+  } catch (err: unknown) {
+    if (timedOut) {
+      throw new RetryableGeminiError(
+        `模型回應超時（>${Math.round(timeoutMs / 1000)} 秒）或目前負載過高，請稍後再試。`,
+        { isTimeout: true },
+      );
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timeoutId);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
+async function executeSingleGeminiRequest(params: {
+  settings: AppSettings;
+  model: string;
+  req: AiCompletionRequest;
+  timeoutMs: number;
+  externalSignal?: AbortSignal;
+}): Promise<string> {
+  const { settings, model, req, timeoutMs, externalSignal } = params;
+  const apiKey = settings.geminiApiKey.trim();
+  const useJsonMode = Boolean(req.jsonMode || req.expectJson);
+
+  const parts: Array<Record<string, unknown>> = [{ text: req.userPrompt }];
+  if (req.imageBase64) {
+    parts.push({
+      inline_data: {
+        mime_type: req.imageMimeType ?? 'image/jpeg',
+        data: req.imageBase64,
+      },
+    });
+  }
+
+  const payload: Record<string, unknown> = {
+    system_instruction: {
+      parts: [{ text: req.systemPrompt }],
+    },
+    contents: [
+      {
+        role: 'user',
+        parts,
+      },
+    ],
+    generationConfig: {
+      temperature: req.temperature ?? 0.4,
+      ...(useJsonMode ? { responseMimeType: 'application/json' } : {}),
+    },
+  };
+
+  let resp: Response;
+  try {
+    if (settings.useVercelGeminiProxy) {
+      const result = await fetchWithTimeout(
+        '/api/gemini',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'generate',
+            apiKey,
+            model,
+            jsonMode: useJsonMode,
+            payload,
+          }),
+        },
+        timeoutMs,
+        externalSignal,
+      );
+      resp = result.response;
+    } else {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        model,
+      )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const result = await fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        timeoutMs,
+        externalSignal,
+      );
+      resp = result.response;
+    }
+  } catch (err: unknown) {
+    if (err instanceof RetryableGeminiError) {
+      throw err;
+    }
+    if (externalSignal?.aborted || isAbortError(err)) {
+      throw err;
+    }
+    throw new Error(
+      settings.useVercelGeminiProxy
+        ? '無法連線至內建免 VPN 中轉接口（/api/gemini）。若目前在本地 localhost 開發，請先關閉中轉改直連。'
+        : '無法連線至 Gemini API，請檢查網路狀態或於線上部署時開啟免 VPN 中轉。',
+    );
+  }
+
+  const text = await resp.text();
+  if (!resp.ok) {
+    const detail = extractErrorDetail(text, resp.status);
+    if (resp.status === 503 || resp.status === 429 || resp.status === 504) {
+      throw new RetryableGeminiError(detail, { status: resp.status });
+    }
+    throw new Error(detail);
+  }
+
+  const data = JSON.parse(text) as {
+    candidates?: Array<{
+      content?: { parts?: Array<{ text?: string }> };
+    }>;
+  };
+
+  const output = data.candidates?.[0]?.content?.parts
+    ?.map((p) => p.text ?? '')
+    .join('')
+    .trim();
+
+  if (!output) {
+    throw new Error('Gemini API 未回傳文字內容，請稍後再試或改用其他可用模型。');
+  }
+  return output;
+}
+
 /**
  * Dual-track AI completion caller:
  * - Mode A: Google Gemini REST API (direct or via Vercel Serverless Proxy `/api/gemini`)
+ *   with 55s default timeout, strict JSON mode support, and automatic fallback on 503/429/504/timeout.
  * - Mode B: OpenAI-compatible Chat Completions API (Qwen-VL, DeepSeek, GPT-4o, etc.)
  */
 export async function callAiCompletion(
@@ -133,95 +343,48 @@ export async function callAiCompletion(
     throw new Error('目前處於離線狀態，AI 功能需要網路連線。');
   }
 
+  const timeoutMs = req.timeoutMs ?? DEFAULT_COMPLETION_TIMEOUT_MS;
+
   if (settings.aiProvider === 'gemini') {
     const apiKey = settings.geminiApiKey.trim();
-    const model = settings.geminiModel.trim() || DEFAULT_GEMINI_MODEL;
+    const primaryModel = settings.geminiModel.trim() || DEFAULT_GEMINI_MODEL;
     if (!apiKey) {
       throw new Error('請先至「設定」分頁填寫 Google Gemini API Key。');
     }
 
-    const parts: Array<Record<string, unknown>> = [{ text: req.userPrompt }];
-    if (req.imageBase64) {
-      parts.push({
-        inline_data: {
-          mime_type: req.imageMimeType ?? 'image/jpeg',
-          data: req.imageBase64,
-        },
-      });
-    }
-
-    const payload: Record<string, unknown> = {
-      system_instruction: {
-        parts: [{ text: req.systemPrompt }],
-      },
-      contents: [
-        {
-          role: 'user',
-          parts,
-        },
-      ],
-      generationConfig: {
-        temperature: req.temperature ?? 0.4,
-        ...(req.expectJson ? { responseMimeType: 'application/json' } : {}),
-      },
-    };
-
-    let resp: Response;
     try {
-      if (settings.useVercelGeminiProxy) {
-        resp = await fetch('/api/gemini', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal,
-          body: JSON.stringify({
-            action: 'generate',
-            apiKey,
-            model,
-            payload,
-          }),
-        });
-      } else {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-          model,
-        )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-        resp = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal,
-          body: JSON.stringify(payload),
-        });
-      }
+      return await executeSingleGeminiRequest({
+        settings,
+        model: primaryModel,
+        req,
+        timeoutMs,
+        externalSignal: signal,
+      });
     } catch (err: unknown) {
-      if (signal?.aborted || isAbortError(err)) {
-        throw err;
+      if (
+        !req.disableFallback &&
+        !signal?.aborted &&
+        err instanceof RetryableGeminiError
+      ) {
+        const fallbackModel = pickGeminiFallbackModel(primaryModel);
+        if (fallbackModel !== primaryModel) {
+          const fallbackOutput = await executeSingleGeminiRequest({
+            settings,
+            model: fallbackModel,
+            req,
+            timeoutMs,
+            externalSignal: signal,
+          });
+          emitAiFallback({
+            fromModel: primaryModel,
+            toModel: fallbackModel,
+            reason: err.isTimeout ? 'timeout' : `HTTP ${err.status ?? 'busy'}`,
+          });
+          return fallbackOutput;
+        }
       }
-      throw new Error(
-        settings.useVercelGeminiProxy
-          ? '無法連線至內建免 VPN 中轉接口（/api/gemini）。若目前在本地 localhost 開發，請先關閉中轉改直連。'
-          : '無法連線至 Gemini API，請檢查網路狀態或於線上部署時開啟免 VPN 中轉。',
-      );
+      throw err;
     }
-
-    const text = await resp.text();
-    if (!resp.ok) {
-      throw new Error(extractErrorDetail(text, resp.status));
-    }
-
-    const data = JSON.parse(text) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-    };
-
-    const output = data.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text ?? '')
-      .join('')
-      .trim();
-
-    if (!output) {
-      throw new Error('Gemini API 未回傳文字內容，請稍後再試或改用其他可用模型。');
-    }
-    return output;
   }
 
   // Mode B: OpenAI-compatible API
@@ -257,16 +420,24 @@ export async function callAiCompletion(
   const endpoint = normalizeOpenAiChatEndpoint(baseUrl);
   let resp: Response;
   try {
-    resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
+    const result = await fetchWithTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(body),
       },
+      timeoutMs,
       signal,
-      body: JSON.stringify(body),
-    });
+    );
+    resp = result.response;
   } catch (err: unknown) {
+    if (err instanceof RetryableGeminiError) {
+      throw new Error(err.message);
+    }
     if (signal?.aborted || isAbortError(err)) {
       throw err;
     }
@@ -476,18 +647,24 @@ export async function fetchAvailableModels(
 }
 
 /**
- * Strips markdown code fences and parses a JSON object from an AI response string.
+ * Bulletproof JSON extractor: strips BOM, markdown fences, and leading/trailing chatter,
+ * slices strictly from the first `{` to the last `}`, cleans trailing commas, and parses.
  */
 export function parseAiJsonObject<T>(raw: string): T {
-  const trimmed = raw.trim();
-  const fencedMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fencedMatch ? fencedMatch[1].trim() : trimmed;
+  const withoutBom = raw.replace(/^\uFEFF/, '').trim();
+  const fencedMatch = withoutBom.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = (fencedMatch ? fencedMatch[1] : withoutBom).trim();
+
   const firstBrace = candidate.indexOf('{');
   const lastBrace = candidate.lastIndexOf('}');
-  const jsonSlice =
-    firstBrace >= 0 && lastBrace > firstBrace
-      ? candidate.slice(firstBrace, lastBrace + 1)
-      : candidate;
+
+  if (firstBrace === -1 || lastBrace === -1 || lastBrace <= firstBrace) {
+    throw new Error('AI 回傳格式無法解析為 JSON，請再試一次或改手動填寫。');
+  }
+
+  const jsonSlice = candidate
+    .slice(firstBrace, lastBrace + 1)
+    .replace(/,\s*([}\]])/g, '$1');
 
   try {
     return JSON.parse(jsonSlice) as T;
@@ -505,29 +682,15 @@ export class AiTestCancelledError extends Error {
 
 /**
  * Lightweight connectivity test for the Settings tab with 20s timeout & manual cancel support.
+ * Keeps `disableFallback: true` so the test validates the exact selected model.
  */
 export async function testAiConnection(
   settings: AppSettings,
   options?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<{ latencyMs: number; reply: string }> {
   const timeoutMs = options?.timeoutMs ?? 20_000;
-  const controller = new AbortController();
-  let timedOut = false;
-
-  const onExternalAbort = () => controller.abort();
-  if (options?.signal) {
-    if (options.signal.aborted) {
-      throw new AiTestCancelledError();
-    }
-    options.signal.addEventListener('abort', onExternalAbort, { once: true });
-  }
-
-  const timeoutId = window.setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-
   const started = performance.now();
+
   try {
     const reply = await callAiCompletion(
       settings,
@@ -535,15 +698,17 @@ export async function testAiConnection(
         systemPrompt: '你是連線測試助手，請只簡短回覆「OK」兩字。',
         userPrompt: '連線測試，請回覆 OK。',
         temperature: 0,
+        timeoutMs,
+        disableFallback: true,
       },
-      controller.signal,
+      options?.signal,
     );
     return {
       latencyMs: Math.round(performance.now() - started),
       reply: reply.slice(0, 40),
     };
   } catch (err: unknown) {
-    if (timedOut) {
+    if (err instanceof RetryableGeminiError && err.isTimeout) {
       throw new Error(
         `模型回應超時或目前負載過高，建議切換其他模型（如 ${DEFAULT_GEMINI_MODEL}）`,
       );
@@ -552,8 +717,5 @@ export async function testAiConnection(
       throw new AiTestCancelledError();
     }
     throw err;
-  } finally {
-    window.clearTimeout(timeoutId);
-    options?.signal?.removeEventListener('abort', onExternalAbort);
   }
 }

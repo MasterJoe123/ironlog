@@ -7,6 +7,7 @@ import { BottomNav } from './components/BottomNav';
 import { RestTimerBar, type RestTimerState } from './components/RestTimerBar';
 import { DashboardView } from './components/DashboardView';
 import type { AppSettings, AppTab } from './types/models';
+import { subscribeAiFallback } from './utils/aiClient';
 import { loadSettings, saveSettings } from './utils/storage';
 import { t } from './i18n/translations';
 
@@ -38,6 +39,7 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [restTimer, setRestTimer] = useState<RestTimerState | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [pendingDetailWorkoutId, setPendingDetailWorkoutId] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== 'undefined' ? !navigator.onLine : false,
@@ -81,9 +83,21 @@ export function App() {
 
   useEffect(() => {
     if (!toastMessage) return;
-    const id = window.setTimeout(() => setToastMessage(null), 3200);
+    const id = window.setTimeout(() => setToastMessage(null), 3600);
     return () => window.clearTimeout(id);
   }, [toastMessage]);
+
+  useEffect(() => {
+    if (!fallbackNotice) return;
+    const id = window.setTimeout(() => setFallbackNotice(null), 5000);
+    return () => window.clearTimeout(id);
+  }, [fallbackNotice]);
+
+  useEffect(() => {
+    return subscribeAiFallback((ev) => {
+      setFallbackNotice(`主模型忙碌，已自動切換備援模型（${ev.toModel}）完成`);
+    });
+  }, []);
 
   const handleUpdateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => {
@@ -148,17 +162,24 @@ export function App() {
         {t(settings.language, 'skipToContent')}
       </a>
 
-      {/* Fixed Top High-Contrast Volt Toast Banner */}
-      {toastMessage && (
+      {/* Fixed Top High-Contrast Toast & AI Auto-Fallback Stack (above modals) */}
+      {(toastMessage || fallbackNotice) && (
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed inset-x-0 z-50 px-4"
+          className="pointer-events-none fixed inset-x-0 z-[60] space-y-2 px-4"
           style={{ top: 'calc(4.1rem + var(--safe-top))' }}
         >
-          <div className="mx-auto max-w-md rounded-xl border border-accent-volt bg-accent-volt px-4 py-2.5 text-sm font-extrabold text-bg-canvas shadow-2xl">
-            {toastMessage}
-          </div>
+          {fallbackNotice && (
+            <div className="mx-auto max-w-md rounded-xl border border-accent-cyan bg-bg-surface/95 px-4 py-2.5 text-xs font-extrabold text-accent-cyan shadow-2xl backdrop-blur-md">
+              {fallbackNotice}
+            </div>
+          )}
+          {toastMessage && (
+            <div className="mx-auto max-w-md rounded-xl border border-accent-volt bg-accent-volt px-4 py-2.5 text-sm font-extrabold text-bg-canvas shadow-2xl">
+              {toastMessage}
+            </div>
+          )}
         </div>
       )}
 

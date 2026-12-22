@@ -3,6 +3,7 @@ import {
   Camera,
   Check,
   History,
+  Image as ImageIcon,
   Loader2,
   MessageSquareText,
   PenLine,
@@ -72,7 +73,8 @@ export function MealQuickLogModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const aiReady = hasConfiguredAiKey(settings);
 
   useEffect(() => {
@@ -516,12 +518,21 @@ export function MealQuickLogModal({
               {mode === 'photo' && (
                 <div className="space-y-3">
                   <input
-                    ref={fileInputRef}
+                    ref={cameraInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={(e) => void handlePhotoSelected(e)}
+                    className="hidden"
+                    aria-label="直接喚起相機拍攝食物照片"
+                  />
+                  <input
+                    ref={galleryInputRef}
                     type="file"
                     accept="image/*"
                     onChange={(e) => void handlePhotoSelected(e)}
                     className="hidden"
-                    aria-label="拍攝或上傳食物照片"
+                    aria-label="從相簿選擇食物照片"
                   />
 
                   {photo ? (
@@ -533,35 +544,57 @@ export function MealQuickLogModal({
                         height={240}
                         className="h-44 w-full object-cover"
                       />
-                      <div className="flex items-center justify-between px-3 py-2 text-xs">
-                        <span className="tabular-nums text-text-muted">
-                          已前端壓縮約 {photo.sizeKb} KB（辨識後不存原圖）
+                      <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                        <span className="tabular-nums truncate text-text-muted">
+                          已壓縮約 {photo.sizeKb} KB（不存原圖）
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => fileInputRef.current?.click()}
-                          className="font-bold text-accent-cyan"
-                        >
-                          更換照片
-                        </button>
+                        <div className="flex shrink-0 items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => cameraInputRef.current?.click()}
+                            className="min-h-11 px-1 font-bold text-accent-volt"
+                          >
+                            重拍
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => galleryInputRef.current?.click()}
+                            className="min-h-11 px-1 font-bold text-accent-cyan"
+                          >
+                            換相簿
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="flex min-h-32 w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-border-strong bg-bg-canvas px-4 py-6 text-center transition-colors duration-150 hover:border-accent-volt"
-                    >
-                      <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-bg-elevated text-accent-volt">
-                        <Camera className="h-6 w-6" aria-hidden="true" />
-                      </span>
-                      <div className="text-sm font-bold text-text-primary">
-                        拍照 / 選取食物或營養標籤
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => cameraInputRef.current?.click()}
+                          className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl border border-accent-volt/40 bg-bg-canvas px-3 py-4 text-center transition-colors duration-150 hover:border-accent-volt active:bg-bg-elevated"
+                        >
+                          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent-volt/15 text-accent-volt">
+                            <Camera className="h-5 w-5" aria-hidden="true" />
+                          </span>
+                          <span className="text-xs font-extrabold text-text-primary">直接拍照</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => galleryInputRef.current?.click()}
+                          className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-2xl border border-border-strong bg-bg-canvas px-3 py-4 text-center transition-colors duration-150 hover:border-accent-cyan active:bg-bg-elevated"
+                        >
+                          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent-cyan/15 text-accent-cyan">
+                            <ImageIcon className="h-5 w-5" aria-hidden="true" />
+                          </span>
+                          <span className="text-xs font-extrabold text-text-primary">從相簿選擇</span>
+                        </button>
                       </div>
-                      <div className="text-[11px] text-text-muted">
-                        會自動壓縮圖片後送給 AI 估算，不會佔用手機儲存空間
-                      </div>
-                    </button>
+                      <p className="text-center text-[11px] text-text-muted">
+                        拍照不佔手機相簿，前端壓縮後送 AI 辨識且不儲存原圖
+                      </p>
+                    </div>
                   )}
 
                   <div>

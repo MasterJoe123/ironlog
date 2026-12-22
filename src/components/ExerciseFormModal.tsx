@@ -1,5 +1,5 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Camera, Loader2, Sparkles, X } from 'lucide-react';
+import { Camera, Image as ImageIcon, Loader2, Sparkles, X } from 'lucide-react';
 import {
   DEFAULT_WEIGHT_STEP,
   EQUIPMENT_TYPES,
@@ -67,7 +67,8 @@ export function ExerciseFormModal({
   const [aiDescription, setAiDescription] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiNote, setAiNote] = useState<string | null>(null);
-  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
 
   const aiReady = hasConfiguredAiKey(settings);
 
@@ -224,12 +225,21 @@ export function ExerciseFormModal({
                 )}
 
                 <input
-                  ref={photoInputRef}
+                  ref={cameraInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={(e) => void handlePhotoSelected(e)}
+                  className="hidden"
+                  aria-label="直接喚起相機拍攝健身器械照片"
+                />
+                <input
+                  ref={galleryInputRef}
                   type="file"
                   accept="image/*"
                   onChange={(e) => void handlePhotoSelected(e)}
                   className="hidden"
-                  aria-label="上傳或拍攝健身器械照片"
+                  aria-label="從相簿選擇健身器械照片"
                 />
 
                 {aiPhoto ? (
@@ -241,22 +251,29 @@ export function ExerciseFormModal({
                       height={160}
                       className="h-32 w-full object-cover"
                     />
-                    <div className="flex items-center justify-between px-3 py-1.5 text-[11px]">
-                      <span className="tabular-nums text-text-muted">
-                        壓縮後約 {aiPhoto.sizeKb} KB（不存原圖）
+                    <div className="flex items-center justify-between gap-2 px-3 py-1 text-[11px]">
+                      <span className="tabular-nums truncate text-text-muted">
+                        壓縮約 {aiPhoto.sizeKb} KB（不存原圖）
                       </span>
-                      <div className="flex items-center gap-3">
+                      <div className="flex shrink-0 items-center gap-2.5">
                         <button
                           type="button"
-                          onClick={() => photoInputRef.current?.click()}
-                          className="font-bold text-accent-cyan"
+                          onClick={() => cameraInputRef.current?.click()}
+                          className="min-h-11 px-1 font-bold text-accent-volt"
                         >
-                          更換
+                          重拍
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => galleryInputRef.current?.click()}
+                          className="min-h-11 px-1 font-bold text-accent-cyan"
+                        >
+                          相簿
                         </button>
                         <button
                           type="button"
                           onClick={() => setAiPhoto(null)}
-                          className="font-bold text-text-muted"
+                          className="min-h-11 px-1 font-bold text-text-muted"
                         >
                           移除
                         </button>
@@ -264,14 +281,24 @@ export function ExerciseFormModal({
                     </div>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => photoInputRef.current?.click()}
-                    className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-border-strong bg-bg-surface px-3 text-xs font-bold text-text-primary transition-colors duration-150 hover:border-accent-volt"
-                  >
-                    <Camera className="h-4 w-4 text-accent-volt" aria-hidden="true" />
-                    上傳／拍攝器械照片（選填）
-                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => cameraInputRef.current?.click()}
+                      className="flex min-h-12 items-center justify-center gap-1.5 rounded-xl border border-accent-volt/40 bg-bg-surface px-3 text-xs font-extrabold text-text-primary transition-colors duration-150 hover:border-accent-volt active:bg-bg-elevated"
+                    >
+                      <Camera className="h-4 w-4 text-accent-volt" aria-hidden="true" />
+                      直接拍照
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => galleryInputRef.current?.click()}
+                      className="flex min-h-12 items-center justify-center gap-1.5 rounded-xl border border-border-strong bg-bg-surface px-3 text-xs font-extrabold text-text-primary transition-colors duration-150 hover:border-accent-cyan active:bg-bg-elevated"
+                    >
+                      <ImageIcon className="h-4 w-4 text-accent-cyan" aria-hidden="true" />
+                      從相簿選擇
+                    </button>
+                  </div>
                 )}
 
                 <div>

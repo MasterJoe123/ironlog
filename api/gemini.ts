@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
+export const maxDuration = 60;
+
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const MODEL_NAME_REGEX = /^[a-zA-Z0-9._-]+$/;
 
@@ -7,6 +9,7 @@ interface ProxyRequestBody {
   action?: 'generate' | 'listModels';
   apiKey?: string;
   model?: string;
+  jsonMode?: boolean;
   payload?: Record<string, unknown>;
 }
 
@@ -92,6 +95,18 @@ export default async function handler(
       return;
     }
 
+    const rawPayload = body.payload && typeof body.payload === 'object' ? { ...body.payload } : {};
+    if (body.jsonMode === true) {
+      const existingGenConfig =
+        rawPayload.generationConfig && typeof rawPayload.generationConfig === 'object'
+          ? (rawPayload.generationConfig as Record<string, unknown>)
+          : {};
+      rawPayload.generationConfig = {
+        ...existingGenConfig,
+        responseMimeType: 'application/json',
+      };
+    }
+
     const upstreamUrl = `${GEMINI_API_BASE}/models/${encodeURIComponent(
       model,
     )}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -99,7 +114,7 @@ export default async function handler(
     const upstream = await fetch(upstreamUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body.payload ?? {}),
+      body: JSON.stringify(rawPayload),
     });
 
     const text = await upstream.text();
